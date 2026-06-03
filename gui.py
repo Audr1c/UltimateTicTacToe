@@ -2,6 +2,7 @@ import pygame
 import math
 import time
 import os
+from translations import TRANSLATIONS
 
 # Define color palette (Dark Mauve theme)
 COLOR_BG = (23, 14, 36)          # Soft very dark mauve
@@ -17,7 +18,7 @@ COLOR_DRAW_LOCK = (100, 90, 110)  # Draw/locked grid overlay color
 COLOR_EVAL_HIGHLIGHT = (255, 215, 0) # Gold color for cell currently evaluated
 
 class Button:
-    def __init__(self, x, y, width, height, text, action_callback, bg_color=COLOR_PANEL_BG, hover_color=(56, 38, 84), text_color=COLOR_TEXT_LIGHT, tooltip_text=""):
+    def __init__(self, x, y, width, height, text, action_callback, bg_color=COLOR_PANEL_BG, hover_color=(56, 38, 84), text_color=COLOR_TEXT_LIGHT, tooltip_text="", icon_name=None):
         self.rect = pygame.Rect(x, y, width, height)
         self.text = text
         self.action_callback = action_callback
@@ -26,8 +27,9 @@ class Button:
         self.text_color = text_color
         self.is_hovered = False
         self.tooltip_text = tooltip_text
+        self.icon_name = icon_name
 
-    def draw(self, screen, font):
+    def draw(self, screen, font, gui=None):
         # Determine current background color based on hover state
         color = self.hover_color if self.is_hovered else self.bg_color
         
@@ -37,10 +39,33 @@ class Button:
         # Draw a subtle border
         pygame.draw.rect(screen, COLOR_GRID_MAJOR, self.rect, width=1, border_radius=8)
         
-        # Render text centered
-        text_surf = font.render(self.text, True, self.text_color)
-        text_rect = text_surf.get_rect(center=self.rect.center)
-        screen.blit(text_surf, text_rect)
+        # If we have an icon and gui is provided
+        if gui is not None and getattr(self, 'icon_name', None) is not None:
+            if not self.text:
+                # Icon only centered
+                icon_size = min(self.rect.width, self.rect.height) - int(14 * gui.font_scale)
+                icon_size = max(8, icon_size)
+                icon_rect = pygame.Rect(0, 0, icon_size, icon_size)
+                icon_rect.center = self.rect.center
+                gui.draw_vector_icon(screen, self.icon_name, icon_rect, self.text_color)
+            else:
+                # Icon on the left + text
+                icon_size = min(self.rect.width, self.rect.height) - int(16 * gui.font_scale)
+                icon_size = max(8, icon_size)
+                icon_rect = pygame.Rect(self.rect.x + int(8 * gui.font_scale), self.rect.y + (self.rect.height - icon_size) // 2, icon_size, icon_size)
+                gui.draw_vector_icon(screen, self.icon_name, icon_rect, self.text_color)
+                
+                # Text centered in the remaining space on the right
+                text_surf = font.render(self.text, True, self.text_color)
+                text_rect = text_surf.get_rect()
+                text_rect.center = (self.rect.x + int(8 * gui.font_scale) + icon_size + (self.rect.width - int(8 * gui.font_scale) - icon_size - int(8 * gui.font_scale)) // 2, self.rect.centery)
+                screen.blit(text_surf, text_rect)
+        else:
+            # Text only centered
+            if self.text:
+                text_surf = font.render(self.text, True, self.text_color)
+                text_rect = text_surf.get_rect(center=self.rect.center)
+                screen.blit(text_surf, text_rect)
 
     def handle_event(self, event):
         if event.type == pygame.MOUSEMOTION:
@@ -158,7 +183,7 @@ class GameGUI:
         # Initialize pygame window, fonts
         pygame.init()
         self.screen = pygame.display.set_mode((self.width, self.height), pygame.RESIZABLE | pygame.DOUBLEBUF)
-        pygame.display.set_caption("Mega Morpion (Ultimate Tic-Tac-Toe)")
+        pygame.display.set_caption("Ultimate Morpion")
         
         # Setup fonts
         self.init_fonts()
@@ -174,6 +199,15 @@ class GameGUI:
         # State for simulation progression and last AI move metadata
         self.simulation_status = None
         self.last_ai_move_info = None
+
+        # UI Refactoring states
+        self.current_screen = "welcome"  # "welcome" or "game"
+        self.panel_open = False
+        self.language = "en"
+        self.settings_open = False
+        
+        # Setup translation lookup method
+        self.t = lambda key: TRANSLATIONS[self.language].get(key, key)
 
         # Slider and Buttons setup
         self.setup_controls()
@@ -195,46 +229,108 @@ class GameGUI:
             self.font_overlay = pygame.font.Font(None, int(64 * scale))
             self.font_tiny = pygame.font.Font(None, int(12 * scale))
 
+    @property
+    def buttons(self):
+        return self.get_active_buttons()
+
+    def get_active_buttons(self):
+        if self.settings_open:
+            return [self.btn_settings_en, self.btn_settings_fr, self.btn_settings_close]
+        elif self.current_screen == "welcome":
+            return [self.btn_welcome_play, self.btn_welcome_settings]
+        else:
+            if self.panel_open:
+                return [
+                    self.btn_ai_opponent, self.btn_ai_visualize,
+                    self.btn_undo, self.btn_restart,
+                    self.btn_save, self.btn_load,
+                    self.btn_random_start, self.btn_fullscreen,
+                    self.btn_panel_toggle
+                ]
+            else:
+                return [self.btn_small_undo, self.btn_small_settings, self.btn_panel_toggle]
+
     def setup_controls(self):
-        panel_x = 620
-        btn_w = 240
-        btn_h = 34
-        spacing = 10
-        
         # We will use placeholder coordinates because recalculate_layout will position them
-        self.depth_slider = Slider(panel_x, 385, btn_w, min_val=1, max_val=10, initial_val=4, label="Profondeur de l'IA")
+        self.depth_slider = Slider(0, 0, 100, min_val=1, max_val=10, initial_val=4, label="Profondeur de l'IA")
         
-        half_w = (btn_w - spacing) // 2
-        self.btn_ai_opponent = Button(panel_x, 430, half_w, btn_h, "IA : OUI", self.toggle_ai_opponent, tooltip_text="Activer/Désactiver l'adversaire IA (Bleu)")
-        self.btn_ai_visualize = Button(panel_x + half_w + spacing, 430, half_w, btn_h, "Aperçu : OUI", self.toggle_ai_visualize, tooltip_text="Afficher/Masquer l'évaluation des cases par l'IA")
-        self.btn_undo = Button(panel_x, 535, half_w, btn_h, "Annuler", self.on_undo, tooltip_text="Annuler le dernier coup joué")
-        self.btn_restart = Button(panel_x + half_w + spacing, 535, half_w, btn_h, "Recommencer", self.on_restart, tooltip_text="Réinitialiser la partie")
-        self.btn_save = Button(panel_x, 585, half_w, btn_h, "Sauver", self.on_save, tooltip_text="Sauvegarder l'état actuel de la partie")
-        self.btn_load = Button(panel_x + half_w + spacing, 585, half_w, btn_h, "Charger", self.on_load, tooltip_text="Charger une partie depuis un fichier")
-        self.btn_random_start = Button(panel_x, 635, half_w, btn_h, "Simuler", self.on_random_start, tooltip_text="Initialise la partie avec des coups simulés (aléatoires ou IA)")
-        self.btn_fullscreen = Button(panel_x + half_w + spacing, 635, half_w, btn_h, "Plein Écran", self.toggle_fullscreen, tooltip_text="Activer/Désactiver le mode plein écran")
-
-        # Group all buttons for easy event mapping
-        self.buttons = [
-            self.btn_ai_opponent, 
-            self.btn_ai_visualize, 
-            self.btn_undo, 
-            self.btn_restart, 
-            self.btn_save, 
-            self.btn_load,
-            self.btn_random_start,
-            self.btn_fullscreen
-        ]
-
+        # Panel buttons
+        self.btn_ai_opponent = Button(0, 0, 1, 1, "", self.toggle_ai_opponent, tooltip_text="", icon_name="ai")
+        self.btn_ai_visualize = Button(0, 0, 1, 1, "", self.toggle_ai_visualize, tooltip_text="", icon_name="eye")
+        self.btn_undo = Button(0, 0, 1, 1, "", self.on_undo, tooltip_text="", icon_name="undo")
+        self.btn_restart = Button(0, 0, 1, 1, "", self.on_restart, tooltip_text="", icon_name="restart")
+        self.btn_save = Button(0, 0, 1, 1, "", self.on_save, tooltip_text="", icon_name="save")
+        self.btn_load = Button(0, 0, 1, 1, "", self.on_load, tooltip_text="", icon_name="load")
+        self.btn_random_start = Button(0, 0, 1, 1, "", self.on_random_start, tooltip_text="", icon_name="simulate")
+        self.btn_fullscreen = Button(0, 0, 1, 1, "", self.toggle_fullscreen, tooltip_text="", icon_name="fullscreen")
+        
+        # Floating / game UI buttons (rounded squares)
+        self.btn_small_undo = Button(0, 0, 1, 1, "", self.on_undo, tooltip_text="", icon_name="undo")
+        self.btn_small_settings = Button(0, 0, 1, 1, "", self.open_settings, tooltip_text="", icon_name="gear")
+        self.btn_panel_toggle = Button(0, 0, 1, 1, "", self.toggle_panel, tooltip_text="", icon_name="chevron_left")
+        
+        # Welcome screen buttons
+        self.btn_welcome_play = Button(0, 0, 1, 1, "", self.start_game, tooltip_text="")
+        self.btn_welcome_settings = Button(0, 0, 1, 1, "", self.open_settings, tooltip_text="", icon_name="gear")
+        
+        # Settings screen buttons
+        self.btn_settings_en = Button(0, 0, 1, 1, "English", lambda: self.change_language("en"))
+        self.btn_settings_fr = Button(0, 0, 1, 1, "Français", lambda: self.change_language("fr"))
+        self.btn_settings_close = Button(0, 0, 1, 1, "", self.close_settings, icon_name="close")
+        
+        self.update_button_texts()
         self.recalculate_layout()
+
+    def update_button_texts(self):
+        # Update texts on all buttons depending on current language
+        ai_opp_yes = self.t("btn_ai_opponent_yes")
+        ai_opp_no = self.t("btn_ai_opponent_no")
+        self.btn_ai_opponent.text = ai_opp_yes if self.ai_enabled else ai_opp_no
+        self.btn_ai_opponent.tooltip_text = self.t("tooltip_ai_opponent")
+        
+        ai_vis_yes = self.t("btn_ai_visualize_yes")
+        ai_vis_no = self.t("btn_ai_visualize_no")
+        self.btn_ai_visualize.text = ai_vis_yes if self.ai_visualize else ai_vis_no
+        self.btn_ai_visualize.tooltip_text = self.t("tooltip_ai_visualize")
+        
+        self.btn_undo.text = self.t("btn_undo")
+        self.btn_undo.tooltip_text = self.t("tooltip_undo")
+        
+        self.btn_restart.text = self.t("btn_restart")
+        self.btn_restart.tooltip_text = self.t("tooltip_restart")
+        
+        self.btn_save.text = self.t("btn_save")
+        self.btn_save.tooltip_text = self.t("tooltip_save")
+        
+        self.btn_load.text = self.t("btn_load")
+        self.btn_load.tooltip_text = self.t("tooltip_load")
+        
+        self.btn_random_start.text = self.t("btn_random_start")
+        self.btn_random_start.tooltip_text = self.t("tooltip_random_start")
+        
+        self.btn_fullscreen.text = self.t("btn_fullscreen")
+        self.btn_fullscreen.tooltip_text = self.t("tooltip_fullscreen")
+        
+        # Welcome screen buttons
+        self.btn_welcome_play.text = self.t("btn_play")
+        self.btn_welcome_settings.text = self.t("btn_settings")
+        
+        # Floating buttons tooltips
+        self.btn_small_undo.tooltip_text = self.t("tooltip_undo")
+        self.btn_small_settings.tooltip_text = self.t("tooltip_settings")
+        self.btn_panel_toggle.tooltip_text = self.t("tooltip_close_panel") if self.panel_open else self.t("tooltip_open_panel")
+        
+        # Slider Label
+        if hasattr(self, 'depth_slider') and self.depth_slider is not None:
+            self.depth_slider.label = "AI Depth" if self.language == "en" else "Profondeur de l'IA"
 
     def toggle_ai_opponent(self):
         self.ai_enabled = not self.ai_enabled
-        self.btn_ai_opponent.text = f"IA : {'OUI' if self.ai_enabled else 'NON'}"
+        self.update_button_texts()
 
     def toggle_ai_visualize(self):
         self.ai_visualize = not self.ai_visualize
-        self.btn_ai_visualize.text = f"Aperçu : {'OUI' if self.ai_visualize else 'NON'}"
+        self.update_button_texts()
         if not self.ai_visualize:
             self.last_ai_scores = {}
 
@@ -248,7 +344,6 @@ class GameGUI:
         
         self.width, self.height = self.screen.get_size()
         self.recalculate_layout()
-        self.btn_fullscreen.text = "Plein Écran"
 
     def handle_resize(self, w, h):
         if not self.is_fullscreen:
@@ -259,26 +354,50 @@ class GameGUI:
         self.height = h
         self.recalculate_layout()
 
+    def toggle_panel(self):
+        self.panel_open = not self.panel_open
+        self.update_button_texts()
+        self.recalculate_layout()
+
+    def start_game(self):
+        self.current_screen = "game"
+        self.update_button_texts()
+        self.recalculate_layout()
+
+    def open_settings(self):
+        self.settings_open = True
+        self.update_button_texts()
+        self.recalculate_layout()
+
+    def close_settings(self):
+        self.settings_open = False
+        self.update_button_texts()
+        self.recalculate_layout()
+
+    def change_language(self, lang):
+        self.language = lang
+        self.update_button_texts()
+        self.recalculate_layout()
+
     def recalculate_layout(self):
-        # Update width and height from screen surface in case window resized
         self.width, self.height = self.screen.get_size()
         
-        # Calculate dynamic scaling factor relative to baseline 900x700
+        # Calculate dynamic scaling factor
         self.font_scale = min(self.width / 900.0, self.height / 700.0)
-        self.font_scale = max(0.8, min(2.5, self.font_scale)) # Clamp scale
-        
-        # Re-initialize fonts with the new scale factor
+        self.font_scale = max(0.8, min(2.5, self.font_scale))
         self.init_fonts()
         
-        # Calculate layout geometry
-        panel_w = int(240 * self.font_scale)
-        panel_w = max(200, min(400, panel_w)) # Clamp panel width
+        scale = self.font_scale
         
-        margin_x = int(40 * self.font_scale)
-        spacing = int(40 * self.font_scale)
+        # 1. Main Grid Layout (Centered in window)
+        header_y_bottom = int(85 * scale)
+        remaining_h = self.height - header_y_bottom
         
-        max_board_w = self.width - panel_w - margin_x * 2 - spacing
-        max_board_h = self.height - int(130 * self.font_scale)
+        margin_x = int(40 * scale)
+        margin_y = int(20 * scale)
+        
+        max_board_w = self.width - margin_x * 2
+        max_board_h = remaining_h - margin_y * 2
         
         board_size = min(max_board_w, max_board_h)
         board_size = max(270, (board_size // 9) * 9)
@@ -289,56 +408,79 @@ class GameGUI:
         self.sub_size = self.cell_size - (2 * self.sub_padding)
         self.sub_cell_size = self.sub_size / 3.0
         
-        # Center board and panel horizontally together
-        total_w = self.board_size + spacing + panel_w
-        start_x = (self.width - total_w) // 2
-        self.board_x = start_x
-        
-        # Center board vertically in the remaining space below header
-        header_y_bottom = int(85 * self.font_scale)
-        remaining_h = self.height - header_y_bottom
+        self.board_x = (self.width - self.board_size) // 2
         self.board_y = header_y_bottom + (remaining_h - self.board_size) // 2
-        self.board_y = max(int(85 * self.font_scale), self.board_y)
         
-        # Position panel next to the board
-        self.panel_x = self.board_x + self.board_size + spacing
-        self.panel_y = self.board_y
-        self.panel_width = panel_w
-        self.panel_height = int(210 * self.font_scale)
+        # 2. Side Panel Layout (Overlay on the right side)
+        panel_w = int(260 * scale)
+        self.panel_width = max(200, min(350, panel_w))
+        self.panel_x = self.width - self.panel_width - int(20 * scale)
+        self.panel_y = header_y_bottom
+        self.panel_height = self.height - header_y_bottom - int(20 * scale)
         
-        # Now update positions of sliders and buttons
-        if hasattr(self, 'depth_slider') and self.depth_slider is not None:
-            slider_y = self.panel_y + self.panel_height + int(15 * self.font_scale)
-            self.depth_slider.x = self.panel_x
-            self.depth_slider.y = slider_y
-            self.depth_slider.width = self.panel_width
-            self.depth_slider.update_layout(self.font_scale)
+        # Depth Slider position
+        slider_y = self.panel_y + int(185 * scale)
+        self.depth_slider.x = self.panel_x + int(15 * scale)
+        self.depth_slider.y = slider_y
+        self.depth_slider.width = self.panel_width - int(30 * scale)
+        self.depth_slider.update_layout(scale)
+        
+        # Panel buttons geometry
+        btn_h = int(34 * scale)
+        btn_spacing = int(8 * scale)
+        half_w = (self.panel_width - int(30 * scale) - btn_spacing) // 2
+        
+        btn_y = slider_y + int(45 * scale)
+        self.btn_ai_opponent.rect = pygame.Rect(self.panel_x + int(15 * scale), btn_y, half_w, btn_h)
+        self.btn_ai_visualize.rect = pygame.Rect(self.panel_x + int(15 * scale) + half_w + btn_spacing, btn_y, half_w, btn_h)
+        
+        btn_y += btn_h + btn_spacing
+        self.btn_undo.rect = pygame.Rect(self.panel_x + int(15 * scale), btn_y, half_w, btn_h)
+        self.btn_restart.rect = pygame.Rect(self.panel_x + int(15 * scale) + half_w + btn_spacing, btn_y, half_w, btn_h)
+        
+        btn_y += btn_h + btn_spacing
+        self.btn_save.rect = pygame.Rect(self.panel_x + int(15 * scale), btn_y, half_w, btn_h)
+        self.btn_load.rect = pygame.Rect(self.panel_x + int(15 * scale) + half_w + btn_spacing, btn_y, half_w, btn_h)
+        
+        btn_y += btn_h + btn_spacing
+        self.btn_random_start.rect = pygame.Rect(self.panel_x + int(15 * scale), btn_y, half_w, btn_h)
+        self.btn_fullscreen.rect = pygame.Rect(self.panel_x + int(15 * scale) + half_w + btn_spacing, btn_y, half_w, btn_h)
+        
+        # 3. Floating Game Buttons
+        float_size = int(45 * scale)
+        self.btn_small_settings.rect = pygame.Rect(self.width - float_size - int(20 * scale), int(20 * scale), float_size, float_size)
+        self.btn_small_undo.rect = pygame.Rect(self.width - float_size - int(20 * scale), self.height - float_size - int(20 * scale), float_size, float_size)
+        
+        # Panel Toggle Tab (Chevron tab on the border)
+        tab_w = int(25 * scale)
+        tab_h = int(60 * scale)
+        if self.panel_open:
+            self.btn_panel_toggle.rect = pygame.Rect(self.panel_x - tab_w, self.panel_y + (self.panel_height - tab_h) // 2, tab_w, tab_h)
+            self.btn_panel_toggle.icon_name = "chevron_right"
+        else:
+            self.btn_panel_toggle.rect = pygame.Rect(self.width - tab_w, (self.height - tab_h) // 2, tab_w, tab_h)
+            self.btn_panel_toggle.icon_name = "chevron_left"
             
-            btn_h = int(34 * self.font_scale)
-            btn_spacing = int(8 * self.font_scale)
-            half_w = (self.panel_width - btn_spacing) // 2
-            
-            # Position buttons vertically in 4 rows of 2 columns
-            btn_y = slider_y + int(38 * self.font_scale)
-            
-            # Row 1: AI Opponent / AI Visualize
-            self.btn_ai_opponent.rect = pygame.Rect(self.panel_x, btn_y, half_w, btn_h)
-            self.btn_ai_visualize.rect = pygame.Rect(self.panel_x + half_w + btn_spacing, btn_y, half_w, btn_h)
-            
-            # Row 2: Undo / Restart
-            btn_y += btn_h + btn_spacing
-            self.btn_undo.rect = pygame.Rect(self.panel_x, btn_y, half_w, btn_h)
-            self.btn_restart.rect = pygame.Rect(self.panel_x + half_w + btn_spacing, btn_y, half_w, btn_h)
-            
-            # Row 3: Save / Load
-            btn_y += btn_h + btn_spacing
-            self.btn_save.rect = pygame.Rect(self.panel_x, btn_y, half_w, btn_h)
-            self.btn_load.rect = pygame.Rect(self.panel_x + half_w + btn_spacing, btn_y, half_w, btn_h)
-            
-            # Row 4: Random Start / Fullscreen
-            btn_y += btn_h + btn_spacing
-            self.btn_random_start.rect = pygame.Rect(self.panel_x, btn_y, half_w, btn_h)
-            self.btn_fullscreen.rect = pygame.Rect(self.panel_x + half_w + btn_spacing, btn_y, half_w, btn_h)
+        # 4. Welcome Screen Buttons
+        play_w = int(200 * scale)
+        play_h = int(50 * scale)
+        self.btn_welcome_play.rect = pygame.Rect((self.width - play_w) // 2, self.height // 2 - int(20 * scale), play_w, play_h)
+        self.btn_welcome_settings.rect = pygame.Rect((self.width - play_w) // 2, self.btn_welcome_play.rect.bottom + int(15 * scale), play_w, play_h)
+        
+        # 5. Settings Modal Layout
+        modal_w = int(350 * scale)
+        modal_h = int(220 * scale)
+        modal_x = (self.width - modal_w) // 2
+        modal_y = (self.height - modal_h) // 2
+        
+        lang_btn_w = int(100 * scale)
+        lang_btn_h = int(35 * scale)
+        self.btn_settings_en.rect = pygame.Rect(modal_x + int(50 * scale), modal_y + int(85 * scale), lang_btn_w, lang_btn_h)
+        self.btn_settings_fr.rect = pygame.Rect(modal_x + modal_w - lang_btn_w - int(50 * scale), modal_y + int(85 * scale), lang_btn_w, lang_btn_h)
+        
+        close_btn_w = int(140 * scale)
+        close_btn_h = int(35 * scale)
+        self.btn_settings_close.rect = pygame.Rect(modal_x + (modal_w - close_btn_w) // 2, modal_y + int(150 * scale), close_btn_w, close_btn_h)
 
     # Callbacks to be bound by main.py
     def on_undo(self): pass
@@ -377,30 +519,109 @@ class GameGUI:
         # Draw background
         self.screen.fill(COLOR_BG)
         
-        # Draw Header/Title
-        title_surf = self.font_title.render("MEGA MORPION", True, COLOR_TEXT_LIGHT)
-        self.screen.blit(title_surf, (self.board_x, int(25 * self.font_scale)))
-        
-        # Draw game components
-        self.draw_active_subboard_glow()
-        self.draw_subboard_grids()
-        self.draw_subboard_pieces()
-        
-        # Draw AI heatmap overlay (only when visualization is active)
-        if self.ai_visualize:
-            self.draw_ai_heatmap_visualization()
+        if self.current_screen == "welcome":
+            self.draw_welcome_screen()
+        else: # game screen
+            # Draw Header/Title
+            title_surf = self.font_title.render("ULTIMATE MORPION", True, COLOR_TEXT_LIGHT)
+            self.screen.blit(title_surf, (self.board_x, int(25 * self.font_scale)))
+            
+            # Draw game components
+            self.draw_active_subboard_glow()
+            self.draw_subboard_grids()
+            self.draw_subboard_pieces()
+            
+            # Draw AI heatmap overlay (only when visualization is active)
+            if self.ai_visualize:
+                self.draw_ai_heatmap_visualization()
 
-        self.draw_subboard_won_overlays()
-        self.draw_major_grid()
-        
-        # Draw control panel and buttons
-        self.draw_control_panel()
-        
-        # Draw game over overlay if game is won/drawn
-        if self.game.winner is not None:
-            self.draw_game_over_overlay()
+            self.draw_subboard_won_overlays()
+            self.draw_major_grid()
+            
+            # Draw small floating buttons if panel is closed
+            if not self.panel_open:
+                self.btn_small_undo.draw(self.screen, self.font_button, self)
+                self.btn_small_settings.draw(self.screen, self.font_button, self)
+                
+            # If panel is open, draw dim overlay on the board first, then draw the panel
+            if self.panel_open:
+                dim_surf = pygame.Surface((self.width, self.height), pygame.SRCALPHA)
+                dim_surf.fill((12, 6, 20, 160)) # translucent dark mauve dimming
+                self.screen.blit(dim_surf, (0, 0))
+                
+                # Draw control panel and buttons
+                self.draw_control_panel()
+                
+            # Draw panel toggle tab (always shown so we can toggle it)
+            self.btn_panel_toggle.draw(self.screen, self.font_button, self)
+            
+            # Draw game over overlay if game is won/drawn
+            if self.game.winner is not None:
+                self.draw_game_over_overlay()
+                
+        # Draw Settings modal overlay on top of everything if open
+        if self.settings_open:
+            self.draw_settings_overlay()
 
         pygame.display.flip()
+
+    def draw_welcome_screen(self):
+        scale = self.font_scale
+        
+        # Premium background circles
+        bg_circle_color = (36, 24, 58)
+        pygame.draw.circle(self.screen, bg_circle_color, (0, 0), int(300 * scale))
+        pygame.draw.circle(self.screen, bg_circle_color, (self.width, self.height), int(400 * scale))
+        
+        # Center title
+        title_text = self.t("title")
+        title_surf = self.font_title.render(title_text, True, COLOR_TEXT_LIGHT)
+        title_rect = title_surf.get_rect(center=(self.width // 2, self.height // 3))
+        self.screen.blit(title_surf, title_rect)
+        
+        # Center subtitle
+        sub_text = self.t("welcome_sub")
+        sub_surf = self.font_body.render(sub_text, True, COLOR_TEXT_MUTED)
+        sub_rect = sub_surf.get_rect(center=(self.width // 2, self.height // 3 + int(45 * scale)))
+        self.screen.blit(sub_surf, sub_rect)
+        
+        # Draw buttons
+        self.btn_welcome_play.draw(self.screen, self.font_button, self)
+        self.btn_welcome_settings.draw(self.screen, self.font_button, self)
+
+    def draw_settings_overlay(self):
+        scale = self.font_scale
+        
+        # Darken the background
+        overlay = pygame.Surface((self.width, self.height), pygame.SRCALPHA)
+        overlay.fill((12, 6, 20, 190))
+        self.screen.blit(overlay, (0, 0))
+        
+        # Draw modal card
+        modal_w = int(350 * scale)
+        modal_h = int(220 * scale)
+        modal_x = (self.width - modal_w) // 2
+        modal_y = (self.height - modal_h) // 2
+        
+        pygame.draw.rect(self.screen, COLOR_PANEL_BG, (modal_x, modal_y, modal_w, modal_h), border_radius=int(12 * scale))
+        pygame.draw.rect(self.screen, COLOR_GRID_MAJOR, (modal_x, modal_y, modal_w, modal_h), width=2, border_radius=int(12 * scale))
+        
+        # Draw Title
+        title_surf = self.font_header.render(self.t("settings_title"), True, COLOR_TEXT_LIGHT)
+        title_rect = title_surf.get_rect(center=(modal_x + modal_w // 2, modal_y + int(30 * scale)))
+        self.screen.blit(title_surf, title_rect)
+        
+        # Divider line
+        pygame.draw.line(self.screen, COLOR_GRID_MINOR, (modal_x + int(20 * scale), modal_y + int(50 * scale)), (modal_x + modal_w - int(20 * scale), modal_y + int(50 * scale)), width=max(1, int(1.5 * scale)))
+        
+        # Draw Language Label
+        lang_lbl = self.font_body.render(self.t("lang_lbl"), True, COLOR_TEXT_LIGHT)
+        self.screen.blit(lang_lbl, (modal_x + int(35 * scale), modal_y + int(65 * scale)))
+        
+        # Draw modal buttons
+        self.btn_settings_en.draw(self.screen, self.font_button, self)
+        self.btn_settings_fr.draw(self.screen, self.font_button, self)
+        self.btn_settings_close.draw(self.screen, self.font_button, self)
 
     def draw_major_grid(self):
         """Draws the thick outer grid borders dividing the 9 subboards."""
@@ -609,7 +830,7 @@ class GameGUI:
         pygame.draw.rect(self.screen, COLOR_GRID_MAJOR, (px, py, pw, ph), width=1, border_radius=int(12 * scale))
 
         # Title/Header in panel
-        title_surf = self.font_header.render("ÉTAT DU JEU", True, COLOR_TEXT_LIGHT)
+        title_surf = self.font_header.render(self.t("panel_title"), True, COLOR_TEXT_LIGHT)
         self.screen.blit(title_surf, (px + int(15 * scale), py + int(10 * scale)))
 
         # Divider line
@@ -617,24 +838,24 @@ class GameGUI:
 
         # Player Turn / Result Indicator
         if self.simulation_status is not None:
-            turn_text = "Statut :"
-            player_name = "SIMULATION..."
+            turn_text = self.t("status")
+            player_name = self.t("sim_in_progress")
             player_color = COLOR_EVAL_HIGHLIGHT
         elif self.game.winner is not None:
-            turn_text = "Résultat :"
+            turn_text = self.t("result")
             if self.game.winner == 'Draw':
-                player_name = "MATCH NUL"
+                player_name = self.t("draw")
                 player_color = COLOR_TEXT_LIGHT
             else:
-                player_name = "VICTOIRE ROUGE" if self.game.winner == 'X' else "VICTOIRE BLEU"
+                player_name = self.t("victory_red") if self.game.winner == 'X' else self.t("victory_blue")
                 player_color = COLOR_RED if self.game.winner == 'X' else COLOR_BLUE
         else:
-            turn_text = "Tour :"
+            turn_text = self.t("turn")
             if self.active_ai_thread is not None:
-                player_name = "L'IA RÉFLÉCHIT..."
+                player_name = self.t("ai_thinking")
                 player_color = COLOR_EVAL_HIGHLIGHT
             else:
-                player_name = "ROUGE (X)" if self.game.current_player == 'X' else "BLEU (O)"
+                player_name = self.t("red_turn") if self.game.current_player == 'X' else self.t("blue_turn")
                 player_color = COLOR_RED if self.game.current_player == 'X' else COLOR_BLUE
         
         turn_lbl = self.font_body.render(turn_text, True, COLOR_TEXT_MUTED)
@@ -648,34 +869,36 @@ class GameGUI:
         self.screen.blit(badge_text, badge_text_rect)
 
         # Target Board help text
-        target_lbl_text = "Progression :" if self.simulation_status is not None else "Prochain coup :"
+        target_lbl_text = self.t("progression") if self.simulation_status is not None else self.t("next_move")
         target_lbl = self.font_body.render(target_lbl_text, True, COLOR_TEXT_MUTED)
         self.screen.blit(target_lbl, (px + int(15 * scale), py + int(75 * scale)))
 
         if self.simulation_status is not None:
-            target_str = f"Coup {self.simulation_status[0]} sur {self.simulation_status[1]}"
+            target_str = self.t("move_num").format(self.simulation_status[0], self.simulation_status[1])
             target_color = COLOR_TEXT_LIGHT
         elif self.game.winner is not None:
-            target_str = "PARTIE TERMINÉE"
+            target_str = self.t("game_over")
             target_color = COLOR_TEXT_MUTED
         elif self.active_ai_thread is not None:
-            target_str = "Recherche récursive..."
+            target_str = self.t("ai_thinking")
             target_color = COLOR_EVAL_HIGHLIGHT
         elif self.game.active_subboard is None:
-            target_str = "CASE LIBRE"
+            target_str = self.t("any_board")
             target_color = COLOR_ACTIVE_GLOW
         else:
             r, c = self.game.active_subboard
-            row_names = ["Haut", "Centre", "Bas"]
-            col_names = ["Gauche", "Centre", "Droite"]
-            target_str = f"Grille {row_names[r]} - {col_names[c]}"
+            board_names = self.t("board_names")
+            row_name = board_names["rows"][r]
+            col_name = board_names["cols"][c]
+            grid_prefix = "Grid" if self.language == "en" else "Grille"
+            target_str = f"{grid_prefix} {row_name} - {col_name}"
             target_color = COLOR_TEXT_LIGHT
 
         target_val = self.font_button.render(target_str, True, target_color)
         self.screen.blit(target_val, (px + int(15 * scale), py + int(95 * scale)))
 
         # Move Count
-        move_lbl = self.font_body.render("Mouvements joués :", True, COLOR_TEXT_MUTED)
+        move_lbl = self.font_body.render(self.t("moves_played"), True, COLOR_TEXT_MUTED)
         self.screen.blit(move_lbl, (px + int(15 * scale), py + int(128 * scale)))
         
         move_val = self.font_header.render(str(len(self.game.history)), True, COLOR_TEXT_LIGHT)
@@ -686,10 +909,13 @@ class GameGUI:
 
         # Draw Buttons
         for btn in self.buttons:
-            btn.draw(self.screen, self.font_button)
+            # Skip drawing toggle tab in control panel since we handle it externally
+            if btn == self.btn_panel_toggle:
+                continue
+            btn.draw(self.screen, self.font_button, self)
 
         # Determine tooltip text
-        active_tooltip = "Survolez un bouton pour voir son utilité."
+        active_tooltip = self.t("tooltip_hover")
         is_default = True
         for btn in self.buttons:
             if btn.is_hovered and btn.tooltip_text:
@@ -704,13 +930,16 @@ class GameGUI:
             score = info["score"]
             num_alt = info["num_alternatives"]
             
-            row_names = ["Haut", "Centre", "Bas"]
-            col_names = ["Gauche", "Centre", "Droite"]
+            board_names = self.t("board_names")
+            br_name = board_names["rows"][br]
+            bc_name = board_names["cols"][bc]
+            sr_name = board_names["rows"][sr]
+            sc_name = board_names["cols"][sc]
             
             score_str = "WIN" if score >= 90000 else ("LOSS" if score <= -90000 else f"{score:+d}")
-            alt_str = f" (choix parmi {num_alt} coups égaux)" if num_alt > 1 else " (coup unique)"
+            alt_str = self.t("choice_alt").format(num_alt) if num_alt > 1 else self.t("choice_unique")
             
-            active_tooltip = f"Dernier coup IA : Grille {row_names[br]}-{col_names[bc]} à ({row_names[sr]}-{col_names[sc]}). Score: {score_str}{alt_str}."
+            active_tooltip = self.t("last_ai_move").format(br_name, bc_name, sr_name, sc_name, score_str, alt_str)
             is_default = False
                 
         # Draw Tooltip Card below the buttons
@@ -754,28 +983,139 @@ class GameGUI:
             self.screen.blit(line_surf, (text_rect.x, line_y))
             line_y += self.font_body.get_linesize()
 
+    def draw_vector_icon(self, screen, name, rect, color):
+        """Draws a premium monochrome vector icon centered in the given rect."""
+        x, y, w, h = rect
+        cx, cy = x + w // 2, y + h // 2
+        scale = self.font_scale
+        
+        if name == "gear":
+            # Outer gear circle
+            r_out = min(w, h) // 2
+            r_in = max(2, r_out // 3)
+            pygame.draw.circle(screen, color, (cx, cy), r_out, width=max(1, int(1.5 * scale)))
+            pygame.draw.circle(screen, color, (cx, cy), r_in, width=max(1, int(1.2 * scale)))
+            # Teeth
+            num_teeth = 8
+            for i in range(num_teeth):
+                angle = i * (2 * math.pi / num_teeth)
+                tx1 = cx + int((r_out - 2) * math.cos(angle))
+                ty1 = cy + int((r_out - 2) * math.sin(angle))
+                tx2 = cx + int((r_out + 3) * math.cos(angle))
+                ty2 = cy + int((r_out + 3) * math.sin(angle))
+                pygame.draw.line(screen, color, (tx1, ty1), (tx2, ty2), width=max(2, int(2.5 * scale)))
+                
+        elif name == "undo":
+            # Back arrow
+            ax = x + 2
+            ay = cy
+            pygame.draw.line(screen, color, (ax, ay), (x + w - 2, ay), width=max(2, int(2.5 * scale)))
+            pygame.draw.line(screen, color, (ax, ay), (ax + w // 3, ay - h // 3), width=max(2, int(2.5 * scale)))
+            pygame.draw.line(screen, color, (ax, ay), (ax + w // 3, ay + h // 3), width=max(2, int(2.5 * scale)))
+            
+        elif name == "restart":
+            # Circular restart arrow
+            r = min(w, h) // 2 - 2
+            num_points = 18
+            points = []
+            for i in range(num_points):
+                angle = -math.pi / 2 + i * (1.55 * math.pi / num_points)
+                px = cx + int(r * math.cos(angle))
+                py = cy + int(r * math.sin(angle))
+                points.append((px, py))
+            if len(points) > 1:
+                pygame.draw.lines(screen, color, False, points, width=max(2, int(2 * scale)))
+            # Arrow head at the end
+            ax, ay = points[-1]
+            pygame.draw.line(screen, color, (ax, ay), (ax - int(4 * scale), ay - int(4 * scale)), width=max(2, int(2 * scale)))
+            pygame.draw.line(screen, color, (ax, ay), (ax - int(4 * scale), ay + int(4 * scale)), width=max(2, int(2 * scale)))
+            
+        elif name == "save":
+            # Floppy disk icon
+            pygame.draw.rect(screen, color, (x, y, w, h), width=max(2, int(2 * scale)), border_radius=2)
+            pygame.draw.rect(screen, color, (x + w // 4, y + h // 2, w // 2, h // 2 - 1), width=max(1, int(1.5 * scale)))
+            pygame.draw.rect(screen, color, (x + w // 3, y + 2, w // 3, h // 4), width=max(1, int(1.5 * scale)))
+            
+        elif name == "load":
+            # Open folder icon
+            pygame.draw.rect(screen, color, (x, y + h // 4, w - 2, 3 * h // 4 - 1), width=max(2, int(2 * scale)), border_radius=2)
+            pygame.draw.polygon(screen, color, [(x + 2, y + h // 4), (x + 6, y + 2), (x + w // 3 + 2, y + 2), (x + w // 3 + 6, y + h // 4)], width=max(1, int(1.5 * scale)))
+            
+        elif name == "simulate":
+            # Lightning bolt icon
+            points = [
+                (cx + w // 6, y),
+                (cx - w // 3, cy + h // 12),
+                (cx - w // 12, cy + h // 12),
+                (cx - w // 6, y + h - 1),
+                (cx + w // 3, cy - h // 12),
+                (cx + w // 12, cy - h // 12)
+            ]
+            pygame.draw.polygon(screen, color, points, width=max(2, int(2 * scale)))
+            
+        elif name == "fullscreen":
+            # Corners
+            sz = max(3, w // 4)
+            pygame.draw.line(screen, color, (x, y), (x + sz, y), width=max(2, int(2.2 * scale)))
+            pygame.draw.line(screen, color, (x, y), (x, y + sz), width=max(2, int(2.2 * scale)))
+            pygame.draw.line(screen, color, (x + w, y), (x + w - sz, y), width=max(2, int(2.2 * scale)))
+            pygame.draw.line(screen, color, (x + w, y), (x + w, y + sz), width=max(2, int(2.2 * scale)))
+            pygame.draw.line(screen, color, (x, y + h), (x + sz, y + h), width=max(2, int(2.2 * scale)))
+            pygame.draw.line(screen, color, (x, y + h), (x, y + h - sz), width=max(2, int(2.2 * scale)))
+            pygame.draw.line(screen, color, (x + w, y + h), (x + w - sz, y + h), width=max(2, int(2.2 * scale)))
+            pygame.draw.line(screen, color, (x + w, y + h), (x + w, y + h - sz), width=max(2, int(2.2 * scale)))
+            
+        elif name == "ai":
+            # Robot Head
+            r_head = pygame.Rect(x + 2, y + h // 4, w - 4, 3 * h // 4 - 2)
+            pygame.draw.rect(screen, color, r_head, width=max(2, int(2 * scale)), border_radius=3)
+            pygame.draw.circle(screen, color, (cx - w // 5, cy + h // 8), max(2, int(2.5 * scale)))
+            pygame.draw.circle(screen, color, (cx + w // 5, cy + h // 8), max(2, int(2.5 * scale)))
+            pygame.draw.line(screen, color, (cx, y + h // 4), (cx, y + 2), width=max(1, int(1.5 * scale)))
+            pygame.draw.circle(screen, color, (cx, y + 2), max(2, int(2.5 * scale)))
+            
+        elif name == "eye":
+            # Eye shape
+            pygame.draw.ellipse(screen, color, (x, y + h // 6, w, 2 * h // 3), width=max(2, int(2 * scale)))
+            pygame.draw.circle(screen, color, (cx, cy), max(2, int(4 * scale)))
+            
+        elif name == "chevron_left":
+            # Left chevron <
+            pygame.draw.line(screen, color, (x + w - 4, y + 4), (x + 4, cy), width=max(2, int(3 * scale)))
+            pygame.draw.line(screen, color, (x + 4, cy), (x + w - 4, y + h - 4), width=max(2, int(3 * scale)))
+            
+        elif name == "chevron_right":
+            # Right chevron >
+            pygame.draw.line(screen, color, (x + 4, y + 4), (x + w - 4, cy), width=max(2, int(3 * scale)))
+            pygame.draw.line(screen, color, (x + w - 4, cy), (x + 4, y + h - 4), width=max(2, int(3 * scale)))
+            
+        elif name == "close":
+            # Cross X
+            pygame.draw.line(screen, color, (x + 4, y + 4), (x + w - 4, y + h - 4), width=max(2, int(2.5 * scale)))
+            pygame.draw.line(screen, color, (x + w - 4, y + 4), (x + 4, y + h - 4), width=max(2, int(2.5 * scale)))
+
 
     def draw_game_over_overlay(self):
         """Draws a sleek banner next to the title instead of blocking the screen."""
         scale = self.font_scale
-        title_surf = self.font_title.render("MEGA MORPION", True, COLOR_TEXT_LIGHT)
+        title_surf = self.font_title.render("ULTIMATE MORPION", True, COLOR_TEXT_LIGHT)
         title_w = title_surf.get_width()
 
         bx = self.board_x + title_w + int(20 * scale)
         by = int(25 * scale)
-        bw = int(260 * scale)
+        bw = int(320 * scale)
         bh = int(38 * scale)
         
         if self.game.winner == 'Draw':
-            text = "MATCH NUL !"
+            text = self.t("draw")
             color = COLOR_TEXT_LIGHT
             bg_color = (*COLOR_DRAW_LOCK, 40)
         elif self.game.winner == 'X':
-            text = "VICTOIRE ROUGE (X) !"
+            text = self.t("victory_red")
             color = COLOR_RED
             bg_color = (*COLOR_RED, 40)
         else:
-            text = "VICTOIRE BLEU (O) !"
+            text = self.t("victory_blue")
             color = COLOR_BLUE
             bg_color = (*COLOR_BLUE, 40)
             

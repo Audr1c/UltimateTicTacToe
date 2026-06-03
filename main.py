@@ -207,7 +207,6 @@ def main():
         if num_moves is None:
             return  # User cancelled the dialog
 
-        game.reset()
         gui.last_ai_scores = {}
         gui.last_ai_move_info = None
         
@@ -352,9 +351,10 @@ def main():
                     gui.toggle_fullscreen()
                     continue
 
-            # 1. Let the depth slider process events
-            if gui.depth_slider.handle_event(event, gui.font_scale):
-                continue
+            # 1. Let the depth slider process events (only when panel is open in game screen and settings closed)
+            if gui.current_screen == "game" and gui.panel_open and not gui.settings_open:
+                if gui.depth_slider.handle_event(event, gui.font_scale):
+                    continue
 
             # 2. Let the buttons process events
             button_clicked = False
@@ -368,10 +368,31 @@ def main():
 
             # 3. Check for grid cell clicks (only on left click mouse down)
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                # Click outside settings modal or panel to close them
+                if gui.settings_open:
+                    scale = gui.font_scale
+                    modal_w = int(350 * scale)
+                    modal_h = int(220 * scale)
+                    modal_x = (gui.width - modal_w) // 2
+                    modal_y = (gui.height - modal_h) // 2
+                    mx, my = event.pos
+                    if not (modal_x <= mx <= modal_x + modal_w and modal_y <= my <= modal_y + modal_h):
+                        gui.close_settings()
+                        continue
+                elif gui.current_screen == "game" and gui.panel_open:
+                    px, py, pw, ph = gui.panel_x, gui.panel_y, gui.panel_width, gui.panel_height
+                    mx, my = event.pos
+                    if not (px <= mx <= px + pw and py <= my <= py + ph):
+                        gui.toggle_panel()
+                        continue
+
                 # Do not register clicks if:
+                # - Screen is not the game, settings is open, or panel is open
                 # - Game is over
                 # - It's O's turn and AI is enabled (AI is playing)
                 # - AI is currently calculating in the background
+                if gui.current_screen != "game" or gui.settings_open or gui.panel_open:
+                    continue
                 if game.winner is not None:
                     continue
                 if game.current_player == 'O' and gui.ai_enabled:
