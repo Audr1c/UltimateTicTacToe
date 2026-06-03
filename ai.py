@@ -284,6 +284,8 @@ class AISearchThread(threading.Thread):
         self.current_evaluating = None
         self.scores = {}  # Map (br, bc, sr, sc) -> score
         self.is_done = False
+        self.best_score = -float('inf')
+        self.num_best_alternatives = 0
 
     def run(self):
         legal_moves = get_legal_moves(self.game_clone)
@@ -347,5 +349,67 @@ class AISearchThread(threading.Thread):
         # Choose randomly among the best moves
         if best_moves_list:
             self.best_move = random.choice(best_moves_list)
+            self.best_score = best_score
+            self.num_best_alternatives = len(best_moves_list)
         
         self.is_done = True
+
+
+def get_best_move_sync(game, depth):
+    """Synchronously computes and returns (best_move, scores_dict, best_score, num_alternatives)."""
+    # Clone game state to avoid side-effects on the actual board
+    game_clone = clone_game(game)
+    legal_moves = get_legal_moves(game_clone)
+    if not legal_moves:
+        return None, {}, -float('inf'), 0
+
+    # Shuffle to introduce randomness when scores are equal
+    random.shuffle(legal_moves)
+
+    best_score = -float('inf')
+    best_moves_list = []
+    scores = {}
+
+    for move in legal_moves:
+        br, bc, sr, sc = move
+        
+        # Apply move
+        prev_cell = game_clone.boards[br][bc].cells[sr][sc]
+        prev_sub_winner = game_clone.boards[br][bc].winner
+        prev_active = game_clone.active_subboard
+        prev_current_player = game_clone.current_player
+        prev_winner = game_clone.winner
+
+        game_clone.boards[br][bc].cells[sr][sc] = 'O'
+        game_clone.boards[br][bc].check_winner()
+        
+        next_subboard = game_clone.boards[sr][sc]
+        if next_subboard.winner is not None:
+            game_clone.active_subboard = None
+        else:
+            game_clone.active_subboard = (sr, sc)
+        game_clone.check_macro_winner()
+        game_clone.current_player = 'X'
+
+        # Run minimax (maximizing = False because the next turn is X)
+        score = minimax(game_clone, depth - 1, -float('inf'), float('inf'), False)
+
+        # Undo move
+        game_clone.boards[br][bc].cells[sr][sc] = prev_cell
+        game_clone.boards[br][bc].winner = prev_sub_winner
+        game_clone.active_subboard = prev_active
+        game_clone.current_player = prev_current_player
+        game_clone.winner = prev_winner
+
+        scores[move] = score
+
+        if score > best_score:
+            best_score = score
+            best_moves_list = [move]
+        elif score == best_score:
+            best_moves_list.append(move)
+
+    if best_moves_list:
+        return random.choice(best_moves_list), scores, best_score, len(best_moves_list)
+    return None, {}, -float('inf'), 0
+

@@ -1,6 +1,6 @@
 import unittest
 from game_logic import MegaMorpionGame
-from ai import evaluate_board, minimax, get_legal_moves, AISearchThread
+from ai import evaluate_board, minimax, get_legal_moves, AISearchThread, get_best_move_sync
 import time
 
 class TestMegaMorpionAI(unittest.TestCase):
@@ -56,5 +56,17 @@ class TestMegaMorpionAI(unittest.TestCase):
         # Best move must block X at cell (0,2) of subboard (0,0)
         self.assertEqual(thread.best_move, (0, 0, 0, 2))
 
+    def test_get_best_move_sync(self):
+        game = MegaMorpionGame()
+        # Same setup as blocking opponent win
+        game.current_player = 'O'
+        game.active_subboard = (0, 0)
+        game.boards[0][0].cells[0][0] = 'X'
+        game.boards[0][0].cells[0][1] = 'X'
+        
+        best_move, _, _, _ = get_best_move_sync(game, depth=2)
+        self.assertEqual(best_move, (0, 0, 0, 2))
+
 if __name__ == '__main__':
     unittest.main()
+

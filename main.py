@@ -1,11 +1,12 @@
 import pygame
 import sys
 import os
+import random
 import tkinter as tk
 from tkinter import filedialog
 from game_logic import MegaMorpionGame
 from gui import GameGUI
-from ai import AISearchThread
+from ai import AISearchThread, get_best_move_sync
 
 def select_save_filepath():
     """Opens a native save file dialog with Tkinter, ensuring proper window updates on Windows."""
@@ -45,6 +46,96 @@ def select_open_filepath():
     return filepath
 
 
+def ask_number_of_moves():
+    """Opens a Tkinter dialog to ask the user for the number of initial moves."""
+    root = tk.Tk()
+    root.title("Nombre de coups")
+    root.attributes("-topmost", True)
+    
+    # Center the window
+    window_width = 340
+    window_height = 200
+    screen_width = root.winfo_screenwidth()
+    screen_height = root.winfo_screenheight()
+    position_top = int(screen_height/2 - window_height/2)
+    position_right = int(screen_width/2 - window_width/2)
+    root.geometry(f'{window_width}x{window_height}+{position_right}+{position_top}')
+    root.resizable(False, False)
+    
+    # Styling (dark background matching the game theme)
+    bg_color = "#24183A"
+    text_color = "#E2D9F3"
+    btn_color = "#382654"
+    accent_color = "#B983FF"
+    
+    root.configure(bg=bg_color)
+    
+    result = {"value": None}
+    
+    # Label
+    label = tk.Label(root, text="Nombre de coups initiaux :", bg=bg_color, fg=text_color, font=("Segoe UI", 11, "bold"))
+    label.pack(pady=10)
+    
+    # Quick select buttons frame
+    frame_quick = tk.Frame(root, bg=bg_color)
+    frame_quick.pack(pady=5)
+    
+    def set_choice(val):
+        entry.delete(0, tk.END)
+        entry.insert(0, str(val))
+        
+    choices = [5, 10, 15, 20, 25, 30]
+    for c in choices:
+        btn = tk.Button(frame_quick, text=str(c), command=lambda val=c: set_choice(val), 
+                        bg=btn_color, fg=text_color, activebackground=accent_color, 
+                        activeforeground=bg_color, relief="flat", width=3, font=("Segoe UI", 9, "bold"))
+        btn.pack(side="left", padx=3)
+        
+    # Custom input frame
+    frame_custom = tk.Frame(root, bg=bg_color)
+    frame_custom.pack(pady=10)
+    
+    lbl_custom = tk.Label(frame_custom, text="Personnalisé :", bg=bg_color, fg=text_color, font=("Segoe UI", 9))
+    lbl_custom.pack(side="left", padx=5)
+    
+    entry = tk.Entry(frame_custom, width=8, bg="#170E24", fg=text_color, insertbackground=text_color, 
+                     relief="flat", font=("Segoe UI", 10, "bold"), justify="center")
+    entry.pack(side="left", padx=5)
+    entry.insert(0, "30")  # Default choice
+    
+    # Action buttons
+    frame_actions = tk.Frame(root, bg=bg_color)
+    frame_actions.pack(pady=10)
+    
+    def on_validate():
+        try:
+            val = int(entry.get())
+            if val < 0:
+                val = 0
+            result["value"] = val
+            root.destroy()
+        except ValueError:
+            # Revert to default on error
+            entry.delete(0, tk.END)
+            entry.insert(0, "30")
+            
+    def on_cancel():
+        root.destroy()
+        
+    btn_ok = tk.Button(frame_actions, text="Valider", command=on_validate, 
+                       bg="#00B4D8", fg="#170E24", activebackground=accent_color, 
+                       relief="flat", width=8, font=("Segoe UI", 9, "bold"))
+    btn_ok.pack(side="left", padx=10)
+    
+    btn_cancel = tk.Button(frame_actions, text="Annuler", command=on_cancel, 
+                           bg=btn_color, fg=text_color, activebackground=accent_color, 
+                           relief="flat", width=8, font=("Segoe UI", 9, "bold"))
+    btn_cancel.pack(side="left", padx=10)
+    
+    root.mainloop()
+    return result["value"]
+
+
 def main():
     # Initialize the core logic engine
     game = MegaMorpionGame()
@@ -62,6 +153,7 @@ def main():
             print("Dernier coup annulé.")
             # Clear AI score cache after undo
             gui.last_ai_scores = {}
+            gui.last_ai_move_info = None
         else:
             print("Aucun coup à annuler.")
 
@@ -103,13 +195,99 @@ def main():
             
         game.reset()
         gui.last_ai_scores = {}
+        gui.last_ai_move_info = None
         print("La partie a été réinitialisée.")
+
+    def handle_random_start():
+        # Prevent starting during AI processing
+        if gui.active_ai_thread is not None:
+            return
+            
+        num_moves = ask_number_of_moves()
+        if num_moves is None:
+            return  # User cancelled the dialog
+
+        game.reset()
+        gui.last_ai_scores = {}
+        gui.last_ai_move_info = None
+        
+        from ai import get_legal_moves
+        for i in range(num_moves):
+            # Pump events so the window doesn't freeze or show "Not Responding"
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    pygame.quit()
+                    sys.exit()
+                elif event.type == pygame.VIDEORESIZE:
+                    gui.handle_resize(event.w, event.h)
+
+            if game.winner is not None:
+                break
+                
+            moves = get_legal_moves(game)
+            if not moves:
+                break
+                
+            # Set simulation status in GUI
+            gui.simulation_status = (i + 1, num_moves)
+            
+            if game.current_player == 'X':
+                # Player X (Red): Play a random move
+                move = random.choice(moves)
+                game.make_move(*move)
+                gui.draw()
+                pygame.time.wait(200)
+            else:
+                # Player O (Blue)
+                if gui.ai_enabled:
+                    # AI is enabled: O plays with AI (depth from the slider)
+                    depth = gui.depth_slider.current_val
+                    best_move, scores, best_score, num_alternatives = get_best_move_sync(game, depth)
+                    if best_move is not None:
+                        # Show heatmap before playing the move
+                        if gui.ai_visualize:
+                            gui.last_ai_scores = scores
+                            gui.draw()
+                            pygame.time.wait(350)
+                            
+                        # Apply move
+                        game.make_move(*best_move)
+                        
+                        # Store last AI move info
+                        gui.last_ai_move_info = {
+                            "move": best_move,
+                            "score": best_score,
+                            "num_alternatives": num_alternatives
+                        }
+                        
+                        gui.draw()
+                        pygame.time.wait(150)
+                    else:
+                        # Fallback to random move
+                        move = random.choice(moves)
+                        game.make_move(*move)
+                        gui.draw()
+                        pygame.time.wait(200)
+                else:
+                    # AI is not enabled: O plays a random move
+                    move = random.choice(moves)
+                    game.make_move(*move)
+                    gui.draw()
+                    pygame.time.wait(200)
+                    
+        # Reset simulation status when done
+        gui.simulation_status = None
+        
+        # Flush the Pygame event queue to prevent post-calculation click registering
+        pygame.event.clear()
+        print(f"La partie a été initialisée avec {num_moves} coups.")
 
     # Assign callbacks
     gui.on_undo = handle_undo
     gui.on_save = handle_save
     gui.on_load = handle_load
     gui.on_restart = handle_restart
+    gui.on_random_start = handle_random_start
     gui.setup_controls()
 
     clock = pygame.time.Clock()
@@ -137,6 +315,14 @@ def main():
             # Apply AI move
             if best_move is not None:
                 br, bc, sr, sc = best_move
+                
+                # Store last AI move info
+                gui.last_ai_move_info = {
+                    "move": best_move,
+                    "score": gui.active_ai_thread.best_score,
+                    "num_alternatives": gui.active_ai_thread.num_best_alternatives
+                }
+                
                 if game.make_move(br, bc, sr, sc):
                     print(f"L'IA a joué à la cellule ({br}, {bc}) -> ({sr}, {sc}).")
                     if game.winner is not None:
@@ -155,8 +341,19 @@ def main():
                 running = False
                 break
 
+            # Handle window resizing
+            if event.type == pygame.VIDEORESIZE:
+                gui.handle_resize(event.w, event.h)
+                continue
+
+            # Handle fullscreen keyboard shortcuts (F11 or Alt+Enter)
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_F11 or (event.key == pygame.K_RETURN and (event.mod & pygame.KMOD_ALT)):
+                    gui.toggle_fullscreen()
+                    continue
+
             # 1. Let the depth slider process events
-            if gui.depth_slider.handle_event(event):
+            if gui.depth_slider.handle_event(event, gui.font_scale):
                 continue
 
             # 2. Let the buttons process events
