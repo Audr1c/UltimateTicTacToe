@@ -2,6 +2,8 @@ import pygame
 import math
 import time
 import os
+import re
+import io
 from translations import TRANSLATIONS
 
 # Define color palette (Dark Mauve theme)
@@ -209,8 +211,102 @@ class GameGUI:
         # Setup translation lookup method
         self.t = lambda key: TRANSLATIONS[self.language].get(key, key)
 
+        # Asset loading and cache setup
+        self.assets = {}
+        self.svgs = {}
+        self.scaled_assets = {}
+        self.load_assets()
+
+
         # Slider and Buttons setup
         self.setup_controls()
+
+
+    def load_assets(self):
+        """Loads neon image assets and SVG icons from the assets/ folder."""
+        assets_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+        
+        # Load logo image (still supports high-res PNG logo)
+        logo_path = os.path.join(assets_dir, "logo.png")
+        if os.path.exists(logo_path):
+            try:
+                self.assets["logo"] = pygame.image.load(logo_path).convert_alpha()
+            except Exception as e:
+                print(f"Error loading logo: {e}")
+                
+        # Load SVG vector files
+        svg_dir = os.path.join(assets_dir, "svg")
+        svg_keys = ["x", "o", "gear", "undo", "restart", "save", "load", "simulate", "fullscreen", "ai", "eye", "chevron_left", "chevron_right", "close"]
+        for key in svg_keys:
+            path = os.path.join(svg_dir, f"{key}.svg")
+            if os.path.exists(path):
+                try:
+                    with open(path, "r", encoding="utf-8") as f:
+                        self.svgs[key] = f.read()
+                except Exception as e:
+                    print(f"Error reading SVG {key}: {e}")
+            else:
+                print(f"Warning: SVG asset file not found: {path}")
+
+    def render_svg(self, name, size, stroke_color, stroke_width=2):
+        """Dynamically colors and scales an SVG vector asset, returning a Pygame surface."""
+        if name not in self.svgs:
+            return None
+            
+        xml = self.svgs[name]
+        
+        # 1. Modify width and height attributes in the svg element
+        xml = re.sub(r'width="\d+"', f'width="{size}"', xml)
+        xml = re.sub(r'height="\d+"', f'height="{size}"', xml)
+        
+        # 2. Modify stroke-width
+        xml = re.sub(r'stroke-width="[^"]+"', f'stroke-width="{stroke_width}"', xml)
+        
+        # 3. Replace stroke color
+        if isinstance(stroke_color, tuple) or isinstance(stroke_color, list):
+            # Convert RGB tuple to Hex
+            hex_color = f"#{stroke_color[0]:02x}{stroke_color[1]:02x}{stroke_color[2]:02x}"
+        else:
+            hex_color = str(stroke_color)
+        xml = xml.replace('stroke="currentColor"', f'stroke="{hex_color}"')
+        
+        # 4. Load from BytesIO
+        try:
+            svg_bytes = io.BytesIO(xml.encode("utf-8"))
+            return pygame.image.load(svg_bytes, "temp.svg")
+        except Exception as e:
+            print(f"Error rendering SVG {name} at size {size}: {e}")
+            return None
+
+    def get_scaled_icon(self, name, size, stroke_color=COLOR_TEXT_LIGHT, stroke_width=2):
+        """Retrieves a scaled version of an asset or SVG icon from cache, or renders it and caches it."""
+        # Special case for PNG logo
+        if name == "logo":
+            cache_key = ("logo", size)
+            if cache_key not in self.scaled_assets:
+                if "logo" in self.assets:
+                    try:
+                        self.scaled_assets[cache_key] = pygame.transform.smoothscale(self.assets["logo"], (size, size))
+                    except Exception as e:
+                        print(f"Error scaling logo: {e}")
+                        self.scaled_assets[cache_key] = None
+                else:
+                    self.scaled_assets[cache_key] = None
+            return self.scaled_assets[cache_key]
+
+        # Normal SVG icons and pieces
+        if isinstance(stroke_color, tuple) or isinstance(stroke_color, list):
+            color_key = tuple(stroke_color[:3])
+        else:
+            color_key = stroke_color
+            
+        cache_key = (name, size, color_key, stroke_width)
+        if cache_key not in self.scaled_assets:
+            scaled_img = self.render_svg(name, size, stroke_color, stroke_width)
+            self.scaled_assets[cache_key] = scaled_img
+            
+        return self.scaled_assets[cache_key]
+
 
     def init_fonts(self):
         scale = getattr(self, 'font_scale', 1.0)
@@ -380,6 +476,9 @@ class GameGUI:
         self.recalculate_layout()
 
     def recalculate_layout(self):
+        # Clear scaled assets cache to force re-scaling at the new dimensions
+        self.scaled_assets.clear()
+        
         self.width, self.height = self.screen.get_size()
         
         # Calculate dynamic scaling factor
@@ -573,19 +672,38 @@ class GameGUI:
         pygame.draw.circle(self.screen, bg_circle_color, (0, 0), int(300 * scale))
         pygame.draw.circle(self.screen, bg_circle_color, (self.width, self.height), int(400 * scale))
         
-        # Center title
-        title_text = self.t("title")
-        title_surf = self.font_title.render(title_text, True, COLOR_TEXT_LIGHT)
-        title_rect = title_surf.get_rect(center=(self.width // 2, self.height // 3))
-        self.screen.blit(title_surf, title_rect)
+        logo_drawn = False
+        if "logo" in self.assets:
+            logo_size = int(220 * scale)
+            img_logo = self.get_scaled_icon("logo", logo_size)
+            if img_logo is not None:
+                logo_rect = img_logo.get_rect(center=(self.width // 2, self.height // 3 - int(10 * scale)))
+                self.screen.blit(img_logo, logo_rect)
+                logo_drawn = True
+                
+        if not logo_drawn:
+            # Fallback to text title
+            title_text = self.t("title")
+            title_surf = self.font_title.render(title_text, True, COLOR_TEXT_LIGHT)
+            title_rect = title_surf.get_rect(center=(self.width // 2, self.height // 3))
+            self.screen.blit(title_surf, title_rect)
         
         # Center subtitle
         sub_text = self.t("welcome_sub")
         sub_surf = self.font_body.render(sub_text, True, COLOR_TEXT_MUTED)
-        sub_rect = sub_surf.get_rect(center=(self.width // 2, self.height // 3 + int(45 * scale)))
+        # Shift subtitle down slightly if logo is drawn, because the logo is vertical
+        sub_y = self.height // 3 + int(115 * scale) if logo_drawn else self.height // 3 + int(45 * scale)
+        sub_rect = sub_surf.get_rect(center=(self.width // 2, sub_y))
         self.screen.blit(sub_surf, sub_rect)
         
         # Draw buttons
+        # Shift play button down slightly if logo is drawn to avoid overlapping
+        play_y = self.height // 2 + int(40 * scale) if logo_drawn else self.height // 2 - int(20 * scale)
+        play_w = self.btn_welcome_play.rect.width
+        play_h = self.btn_welcome_play.rect.height
+        self.btn_welcome_play.rect = pygame.Rect((self.width - play_w) // 2, play_y, play_w, play_h)
+        self.btn_welcome_settings.rect = pygame.Rect((self.width - play_w) // 2, self.btn_welcome_play.rect.bottom + int(15 * scale), play_w, play_h)
+        
         self.btn_welcome_play.draw(self.screen, self.font_button, self)
         self.btn_welcome_settings.draw(self.screen, self.font_button, self)
 
@@ -653,6 +771,11 @@ class GameGUI:
     def draw_subboard_pieces(self):
         """Draws the small X's and O's inside all the subboards."""
         piece_w = max(2, int(4 * self.font_scale))
+        piece_size = int(self.sub_cell_size * 0.65)
+        
+        img_x = self.get_scaled_icon("x", piece_size, COLOR_RED, stroke_width=2.5) if "x" in self.svgs else None
+        img_o = self.get_scaled_icon("o", piece_size, COLOR_BLUE, stroke_width=2.5) if "o" in self.svgs else None
+        
         for r_big in range(3):
             for c_big in range(3):
                 subboard = self.game.boards[r_big][c_big]
@@ -669,12 +792,19 @@ class GameGUI:
                        cy = oy + r_small * self.sub_cell_size + (self.sub_cell_size / 2.0)
                        
                        if cell == 'X':
-                           size = self.sub_cell_size * 0.3
-                           pygame.draw.line(self.screen, COLOR_RED, (cx - size, cy - size), (cx + size, cy + size), width=piece_w)
-                           pygame.draw.line(self.screen, COLOR_RED, (cx + size, cy - size), (cx - size, cy + size), width=piece_w)
+                           if img_x is not None:
+                               self.screen.blit(img_x, (int(cx - piece_size / 2.0), int(cy - piece_size / 2.0)))
+                           else:
+                               size = self.sub_cell_size * 0.3
+                               pygame.draw.line(self.screen, COLOR_RED, (cx - size, cy - size), (cx + size, cy + size), width=piece_w)
+                               pygame.draw.line(self.screen, COLOR_RED, (cx + size, cy - size), (cx - size, cy + size), width=piece_w)
                        elif cell == 'O':
-                           radius = self.sub_cell_size * 0.3
-                           pygame.draw.circle(self.screen, COLOR_BLUE, (int(cx), int(cy)), int(radius), width=piece_w)
+                           if img_o is not None:
+                               self.screen.blit(img_o, (int(cx - piece_size / 2.0), int(cy - piece_size / 2.0)))
+                           else:
+                               radius = self.sub_cell_size * 0.3
+                               pygame.draw.circle(self.screen, COLOR_BLUE, (int(cx), int(cy)), int(radius), width=piece_w)
+
 
     def draw_ai_heatmap_visualization(self):
         """Renders live thinking heatmap and cell scores from the active AI thread search."""
@@ -787,6 +917,10 @@ class GameGUI:
         overlay_w = max(3, int(10 * self.font_scale))
         draw_w = max(2, int(6 * self.font_scale))
         cross_w = max(1, int(4 * self.font_scale))
+        big_piece_size = int((self.cell_size - 4) * 0.65)
+        
+        img_x = self.get_scaled_icon("x", big_piece_size, COLOR_RED, stroke_width=3) if "x" in self.svgs else None
+        img_o = self.get_scaled_icon("o", big_piece_size, COLOR_BLUE, stroke_width=3) if "o" in self.svgs else None
         
         for r in range(3):
             for c in range(3):
@@ -802,13 +936,23 @@ class GameGUI:
 
                 if winner == 'X':
                     pygame.draw.rect(overlay, (*COLOR_RED, 25), (0, 0, size, size), border_radius=10)
-                    margin = int(size * 0.2)
-                    pygame.draw.line(overlay, (*COLOR_RED, 180), (margin, margin), (size - margin, size - margin), width=overlay_w)
-                    pygame.draw.line(overlay, (*COLOR_RED, 180), (size - margin, margin), (margin, size - margin), width=overlay_w)
+                    if img_x is not None:
+                        px = (size - big_piece_size) // 2
+                        py = (size - big_piece_size) // 2
+                        overlay.blit(img_x, (px, py))
+                    else:
+                        margin = int(size * 0.2)
+                        pygame.draw.line(overlay, (*COLOR_RED, 180), (margin, margin), (size - margin, size - margin), width=overlay_w)
+                        pygame.draw.line(overlay, (*COLOR_RED, 180), (size - margin, margin), (margin, size - margin), width=overlay_w)
                 elif winner == 'O':
                     pygame.draw.rect(overlay, (*COLOR_BLUE, 25), (0, 0, size, size), border_radius=10)
-                    radius = (size - int(size * 0.4)) // 2
-                    pygame.draw.circle(overlay, (*COLOR_BLUE, 180), (size // 2, size // 2), radius, width=overlay_w)
+                    if img_o is not None:
+                        px = (size - big_piece_size) // 2
+                        py = (size - big_piece_size) // 2
+                        overlay.blit(img_o, (px, py))
+                    else:
+                        radius = (size - int(size * 0.4)) // 2
+                        pygame.draw.circle(overlay, (*COLOR_BLUE, 180), (size // 2, size // 2), radius, width=overlay_w)
                 elif winner == 'Draw':
                     pygame.draw.rect(overlay, (*COLOR_DRAW_LOCK, 50), (0, 0, size, size), border_radius=10)
                     margin = int(size * 0.22)
@@ -816,6 +960,7 @@ class GameGUI:
                     pygame.draw.line(overlay, (*COLOR_DRAW_LOCK, 150), (size // 2 - int(20 * self.font_scale), size // 2 - int(20 * self.font_scale)), (size // 2 + int(20 * self.font_scale), size // 2 + int(20 * self.font_scale)), width=cross_w)
 
                 self.screen.blit(overlay, (bx, by))
+
 
     def draw_control_panel(self):
         """Renders status info, turn indicators, slider controls, and buttons on the right side."""
@@ -984,10 +1129,22 @@ class GameGUI:
             line_y += self.font_body.get_linesize()
 
     def draw_vector_icon(self, screen, name, rect, color):
-        """Draws a premium monochrome vector icon centered in the given rect."""
+        """Draws a premium icon centered in the given rect. Falls back to vector drawing if asset missing."""
         x, y, w, h = rect
+        size = min(w, h)
+        
+        # Try to use SVG asset first
+        scaled_img = self.get_scaled_icon(name, size, color, stroke_width=2) if name in self.svgs else None
+        if scaled_img is not None:
+            icon_x = x + (w - size) // 2
+            icon_y = y + (h - size) // 2
+            screen.blit(scaled_img, (icon_x, icon_y))
+            return
+            
+        # --- Fallback to vector drawing ---
         cx, cy = x + w // 2, y + h // 2
         scale = self.font_scale
+
         
         if name == "gear":
             # Outer gear circle
